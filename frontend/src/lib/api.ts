@@ -1,0 +1,151 @@
+// API client wrapper for RePlay backend
+import { storage } from "@/src/utils/storage";
+
+const BASE_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
+const TOKEN_KEY = "replay_token";
+
+export type UserT = {
+  id: string;
+  email?: string;
+  username?: string;
+  full_name?: string;
+  avatar?: string;
+  cover?: string;
+  sport?: string;
+  position?: string;
+  age_group?: string;
+  location?: string;
+  club?: string;
+  bio?: string;
+  verified?: boolean;
+  xp?: number;
+  level?: number;
+  streak_days?: number;
+  followers?: number;
+  following?: number;
+  opportunity_score?: number;
+  district_rank?: number | null;
+  state_rank?: number | null;
+  country_rank?: number | null;
+  badges?: string[];
+  achievements?: string[];
+};
+
+export type VideoT = {
+  id: string;
+  user_id: string;
+  caption: string;
+  sport: string;
+  hashtags: string[];
+  thumbnail_url: string;
+  video_url?: string | null;
+  duration: number;
+  likes_count: number;
+  comments_count: number;
+  saves_count: number;
+  views_count: number;
+  liked_by: string[];
+  saved_by: string[];
+  created_at: string;
+  author?: UserT;
+};
+
+async function getToken(): Promise<string | null> {
+  return await storage.secureGet<string>(TOKEN_KEY, "");
+}
+
+export async function setToken(token: string): Promise<void> {
+  await storage.secureSet(TOKEN_KEY, token);
+}
+
+export async function clearToken(): Promise<void> {
+  await storage.secureRemove(TOKEN_KEY);
+}
+
+async function request<T>(path: string, opts: RequestInit = {}, auth = false): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(opts.headers as Record<string, string> | undefined),
+  };
+  if (auth) {
+    const t = await getToken();
+    if (t) headers.Authorization = `Bearer ${t}`;
+  }
+  const res = await fetch(`${BASE_URL}/api${path}`, { ...opts, headers });
+  if (!res.ok) {
+    let detail = "Request failed";
+    try {
+      const j = await res.json();
+      detail = j.detail || JSON.stringify(j);
+    } catch {}
+    throw new Error(detail);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  // Auth
+  signup: (body: any) => request<{ access_token: string; user: UserT }>("/auth/signup", { method: "POST", body: JSON.stringify(body) }),
+  login: (body: any) => request<{ access_token: string; user: UserT }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  me: () => request<UserT>("/auth/me", {}, true),
+
+  // Feed / Videos
+  feed: (sport?: string) => request<VideoT[]>(`/videos${sport && sport !== "All" ? `?sport=${encodeURIComponent(sport)}` : ""}`),
+  createVideo: (body: any) => request<VideoT>("/videos", { method: "POST", body: JSON.stringify(body) }, true),
+  likeVideo: (id: string) => request<{ liked: boolean; likes_count: number }>(`/videos/${id}/like`, { method: "POST" }, true),
+  saveVideo: (id: string) => request<{ saved: boolean }>(`/videos/${id}/save`, { method: "POST" }, true),
+  comments: (id: string) => request<any[]>(`/videos/${id}/comments`),
+  addComment: (id: string, text: string) =>
+    request<any>(`/videos/${id}/comments`, { method: "POST", body: JSON.stringify({ text }) }, true),
+
+  // Stories
+  stories: () => request<any[]>("/stories"),
+
+  // Challenges
+  challenges: (cadence?: string) =>
+    request<any[]>(`/challenges${cadence ? `?cadence=${cadence}` : ""}`),
+  challenge: (id: string) => request<any>(`/challenges/${id}`),
+  joinChallenge: (id: string) => request<{ joined: boolean }>(`/challenges/${id}/join`, { method: "POST" }, true),
+
+  // Tournaments
+  tournaments: () => request<any[]>("/tournaments"),
+  tournament: (id: string) => request<any>(`/tournaments/${id}`),
+
+  // Opportunities
+  opportunities: (kind?: string) =>
+    request<any[]>(`/opportunities${kind && kind !== "All" ? `?kind=${kind}` : ""}`),
+
+  // User
+  user: (id: string) => request<UserT>(`/users/${id}`),
+  userVideos: (id: string) => request<VideoT[]>(`/users/${id}/videos`),
+
+  // Search
+  search: (q: string, sport?: string) =>
+    request<{ users: UserT[] }>(`/search?q=${encodeURIComponent(q)}${sport && sport !== "All" ? `&sport=${sport}` : ""}`),
+
+  // Leaderboard
+  leaderboard: () => request<UserT[]>("/leaderboard"),
+
+  // Notifications
+  notifications: () => request<any[]>("/notifications", {}, true),
+};
+
+export const COLORS = {
+  bg: "#0A0A0A",
+  bg2: "#121212",
+  surface: "#1A1A1A",
+  primary: "#CCFF00",
+  secondary: "#00F3FF",
+  accent: "#FF0055",
+  text: "#F5F5F5",
+  textDim: "#A1A1AA",
+  border: "#27272A",
+  success: "#26FFAE",
+  warning: "#FFB800",
+};
+
+export const SPORTS = [
+  "All", "Football", "Cricket", "Basketball", "Volleyball", "Hockey", "Kabaddi",
+  "Athletics", "Badminton", "Table Tennis", "Tennis", "Boxing", "Swimming", "Cycling", "Martial Arts"
+];

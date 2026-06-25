@@ -1,0 +1,37 @@
+{
+  "summary": "RePlay MVP — full backend + frontend regression. Backend: 23/23 pytest passed (auth, videos, likes/saves/comments, stories, challenges + leaderboard + join XP, tournaments, opportunities w/ filter, leaderboard, search, notifications, root). No ObjectId leaks anywhere. Frontend: Welcome → Login (demo@replay.com/Demo@123) → Feed all working. Verified action rail (like becomes red, count increments optimistically), comments bottom-sheet modal opens, comment posts with author; Explore (search + 15 sport chips horizontally, 7 opportunity-kind chips, 5 opps, 5 tournaments, 12 athletes); Challenges (daily/weekly/monthly chips, cards, detail modal with 5 leaderboard rows and challenge-join-btn that triggers join + XP); Upload step1 (record/gallery + 6 sample tiles) → step2 (caption / sport chips / hashtags / duration / publish) end-to-end; Profile (cover, avatar, name, sport • position • age-group, XP bar 1480/5000, level 5, 12d streak, 1.2K followers, 86 following, 78 opp score, district #4/state #38/country #412, 4 badges, videos grid). Bottom tab bar renders 5 tabs. Deprecated RN web style props detected (warnings only, non-blocking).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Explore search", "issue": "Typing 'arjun' in explore-search-input did not visibly filter the bottom athletes list count (still 12). Backend /api/search?q=arjun is hit and returns matches, but the athletes section seems to render the full list rather than the search response. Confirm whether the explore screen is expected to swap that section to search results on input change.", "affected_testIDs": ["explore-search-input", "athlete-*"]}
+    ],
+    "design_issues": [
+      {"screen": "feed", "issues": ["Stories strip works but has no `stories-strip` testID (test request expected it). Consider adding testID='stories-strip' on the horizontal stories ScrollView for easier targeting."]}
+    ],
+    "react_native_issues": [
+      {"component": "global styles", "issue": "Deprecation warnings on web: '\"shadow*\" style props are deprecated. Use \"boxShadow\"', '\"textShadow*\" style props are deprecated. Use \"textShadow\"', 'props.pointerEvents is deprecated. Use style.pointerEvents'. Sweep StyleSheets and replace shadow{Color,Offset,Opacity,Radius} with boxShadow, textShadow* with textShadow, and move pointerEvents from props to style. References: e.g. /app/frontend/app/(tabs)/_layout.tsx:89 (shadowColor/shadowOpacity/shadowRadius), and similar uses across (tabs)/feed.tsx, profile.tsx, challenges.tsx."}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_replay_api.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "(Optional) Wire explore-search-input to filter the athletes list using /api/search results; right now visual filter is not observable.",
+    "(Optional) Add testID='stories-strip' on feed stories ScrollView to match spec.",
+    "Replace deprecated RN web style props: shadow* → boxShadow, textShadow* → textShadow, props.pointerEvents → style.pointerEvents across (tabs)/*.tsx."
+  ],
+  "critical_code_review_comments": [
+    "server.py is ~712 lines — still readable but approaches the 700 line threshold; consider splitting routers (auth, videos, challenges, explore) into modules going forward.",
+    "Login error path returns HTTP 400 for 'Invalid email or password' — semantically 401 is more correct. Non-blocking but worth aligning.",
+    "Like/save endpoints compute new count off the pre-update doc; under high concurrency this could race. Acceptable for MVP."
+  ],
+  "updated_files": ["/app/backend/tests/test_replay_api.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "No new seed required. Existing startup seed (demo + 10 athletes, 15 videos, 6 challenges, 5 tournaments, 6 opportunities, 4 notifications) was used. Tests created TEST_ prefixed comments and TEST_ videos on demo user — these accumulate in DB but do not break re-runs.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend public URL: https://athlete-hub-219.preview.emergentagent.com/api. Demo creds: demo@replay.com / Demo@123. JWT bearer auth. All entity IDs are UUID strings. Tests live at /app/backend/tests/test_replay_api.py and use class-level pytest attributes for video_id/challenge_id sharing. Frontend testIDs of note: welcome-{login,signup}-btn, login-{email,password,submit}-input/btn, feed-screen, feed-{like,comment,save,share}-{videoId}, comments-sheet, comment-input, comment-send, explore-screen, explore-search-input, explore-sport-*, opp-kind-*, opp-*, tournament-*, athlete-*, challenges-screen, cadence-{daily,weekly,monthly}, challenge-{id}, challenge-join-btn, challenge-close, lb-row-{rank}, upload-screen, upload-{record,gallery}-btn, upload-sample-*, upload-caption-input, upload-sport-*, upload-hashtags-input, upload-duration-*, upload-publish-btn, profile-screen, profile-{share,logout}-btn, profile-tab-{videos,achievements}. To navigate between tabs in playwright, page.goto(BASE + '/explore' | '/challenges' | '/upload' | '/profile') works reliably via expo-router.",
+  "rca_of_issue": "N/A — no failing functionality. Only minor polish items captured under action_items."
+}
