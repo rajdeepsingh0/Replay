@@ -6,11 +6,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
+import { useRouter } from "expo-router";
 import { api, COLORS, SPORTS, UserT } from "@/src/lib/api";
 
 const OPP_KINDS = ["All", "trial", "scholarship", "camp", "academy", "sponsor", "tournament"];
 
 export default function Explore() {
+  const router = useRouter();
   const [q, setQ] = useState("");
   const [sport, setSport] = useState("All");
   const [oppKind, setOppKind] = useState("All");
@@ -99,6 +101,29 @@ export default function Explore() {
           <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={COLORS.primary} />
         }
       >
+        {/* Hubs (Teams + Sponsors + Messages) */}
+        <View style={[s.section, { marginTop: 16 }]}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 10, paddingHorizontal: 16 }}>
+            <TouchableOpacity testID="hub-teams" style={[s.hub, { backgroundColor: "rgba(0,243,255,0.08)", borderColor: "rgba(0,243,255,0.3)" }]} activeOpacity={0.85} onPress={() => router.push("/teams")}>
+              <Ionicons name="people" size={22} color={COLORS.secondary} />
+              <Text style={s.hubText}>Teams</Text>
+            </TouchableOpacity>
+            <TouchableOpacity testID="hub-sponsors" style={[s.hub, { backgroundColor: "rgba(204,255,0,0.08)", borderColor: "rgba(204,255,0,0.3)" }]} activeOpacity={0.85} onPress={() => router.push("/sponsors")}>
+              <Ionicons name="business" size={22} color={COLORS.primary} />
+              <Text style={s.hubText}>Sponsors</Text>
+            </TouchableOpacity>
+            <TouchableOpacity testID="hub-messages" style={[s.hub, { backgroundColor: "rgba(255,0,85,0.08)", borderColor: "rgba(255,0,85,0.3)" }]} activeOpacity={0.85} onPress={() => router.push("/messages")}>
+              <Ionicons name="chatbubbles" size={22} color={COLORS.accent} />
+              <Text style={s.hubText}>Messages</Text>
+            </TouchableOpacity>
+            <TouchableOpacity testID="hub-premium" style={[s.hub, { backgroundColor: "rgba(255,184,0,0.08)", borderColor: "rgba(255,184,0,0.4)" }]} activeOpacity={0.85} onPress={() => router.push("/premium")}>
+              <Ionicons name="diamond" size={22} color={COLORS.warning} />
+              <Text style={s.hubText}>Premium</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+
         {/* Trending Athletes (leaderboard) */}
         <View style={s.section}>
           <View style={s.sectionHeader}>
@@ -318,4 +343,6 @@ const s = StyleSheet.create({
   userStatText: { color: COLORS.textDim, fontSize: 11, fontWeight: "700" },
   followSmall: { backgroundColor: COLORS.primary, paddingHorizontal: 14, height: 32, borderRadius: 999, alignItems: "center", justifyContent: "center" },
   followSmallText: { color: "#0A0A0A", fontWeight: "900", fontSize: 11, letterSpacing: 0.5 },
+  hub: { width: 110, padding: 14, borderRadius: 14, borderWidth: 1, alignItems: "center", gap: 6, flexShrink: 0 },
+  hubText: { color: COLORS.text, fontWeight: "800", fontSize: 12 },
 });

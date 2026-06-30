@@ -5,10 +5,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
+import { useRouter } from "expo-router";
 import { api, COLORS, VideoT } from "@/src/lib/api";
 import { useAuth } from "@/src/lib/auth-context";
 
 export default function Profile() {
+  const router = useRouter();
   const { user, refresh, logout } = useAuth();
   const [videos, setVideos] = useState<VideoT[]>([]);
   const [loading, setLoading] = useState(true);
@@ -127,6 +129,25 @@ export default function Profile() {
               </ScrollView>
             </View>
           )}
+
+          {/* Premium CTA */}
+          <TouchableOpacity
+            testID="profile-premium-btn"
+            style={[s.premiumCta, user.premium && { backgroundColor: COLORS.bg2, borderColor: COLORS.primary }]}
+            onPress={() => router.push("/premium")}
+            activeOpacity={0.85}
+          >
+            <LinearGradient
+              colors={user.premium ? ["transparent", "transparent"] : [COLORS.primary, COLORS.secondary]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={StyleSheet.absoluteFillObject}
+            />
+            <Ionicons name="diamond" size={18} color={user.premium ? COLORS.primary : "#0A0A0A"} />
+            <Text style={[s.premiumCtaText, user.premium && { color: COLORS.primary }]}>
+              {user.premium ? "You're Premium ✨ Manage" : "Upgrade to RePlay Premium"}
+            </Text>
+          </TouchableOpacity>
 
           {/* Tabs */}
           <View style={s.tabRow}>
@@ -277,4 +298,6 @@ const s = StyleSheet.create({
   achRow: { flexDirection: "row", alignItems: "center", gap: 12, padding: 12, backgroundColor: COLORS.bg2, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border },
   achIcon: { width: 40, height: 40, borderRadius: 10, backgroundColor: "rgba(255,184,0,0.15)", alignItems: "center", justifyContent: "center" },
   achText: { color: COLORS.text, fontWeight: "700", fontSize: 13, flex: 1 },
+  premiumCta: { width: "100%", marginTop: 16, padding: 14, borderRadius: 14, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, overflow: "hidden", borderWidth: 1, borderColor: "transparent" },
+  premiumCtaText: { color: "#0A0A0A", fontWeight: "900", fontSize: 13, letterSpacing: 0.5, textTransform: "uppercase" },
 });

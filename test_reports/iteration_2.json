@@ -1,0 +1,50 @@
+{
+  "summary": "RePlay iter2 — backend + mobile smoke. Backend (new endpoints): 22/23 pytest passed. New suite covers Teams (list/get/join + team conv added on join), Sponsors (5 brands, 6 listings, sport filter, apply awards XP+30/opp_score+5, duplicate→400, /me/applications hydrated), Messaging (demo sees 3 DMs + 1 team conv, DM idempotent get-or-create, messages hydrated with author, send updates last_message, profane msg→400), Moderation on comments (profane→400), Password policy (short/no-digit→400, valid→200), Stripe Premium (checkout returns {url, session_id}, status for new session returns status=open/payment_status=unpaid, bogus session→400, webhook reachable). Original iter1 23 tests still pass (re-run after rate-limit window clears). Frontend: fixed missing `useRouter` import in (tabs)/feed.tsx — without this the whole app crashed with red 'useRouter is not defined' before login. After fix: Login (demo@replay.com/Demo@123) → Feed → feed-messages-btn opens /messages with 4 conv rows (3 DMs + Mumbai City U-21 team). Tap conv opens thread, prior 'TEST hello' message visible, msg-input renders. Explore shows all 4 hubs (hub-teams/sponsors/messages/premium). /teams shows 4 cards; tap → detail with join/open-chat button. /sponsors shows 6 listings; tap → listing detail with apply-pitch-input + listing-apply-btn. /premium shows pricing card + perks + UPGRADE TO PREMIUM. CRITICAL BACKEND BUG: brute-force per-account lockout (claimed in spec) is NOT implemented — 6 wrong logins all return 400, never 429. CRITICAL BACKEND BUG: SlowAPI RateLimitExceeded handler returns `HTTPException(...)` (not a Response) so a tripped rate-limit yields HTTP 500 instead of 429 (verified in backend.err.log: \"TypeError: 'HTTPException' object is not callable\"). Deprecated RN web style props detected (shadow*, textShadow*, pointerEvents) — non-blocking warnings carried over from iter1.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/auth/login", "issue": "Brute-force lockout NOT implemented. Spec says 5 wrong-password attempts should lock account for 15min and return 429 on 6th attempt; observed codes=[400,400,400,400,400,400]. No locked_until/failed_attempts fields anywhere in server.py.", "priority": "CRITICAL"},
+      {"endpoint": "global RateLimitExceeded handler", "issue": "server.py:46 — `app.add_exception_handler(RateLimitExceeded, lambda r, e: HTTPException(429, 'Too many requests'))` returns an HTTPException, not a Response. Starlette then crashes with `TypeError: 'HTTPException' object is not callable`, producing HTTP 500 instead of 429 when the @limiter.limit('5/minute') signup limit trips. Fix: return JSONResponse(status_code=429, content={'detail': 'Too many requests'}).", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/conversations (demo user)", "issue": "Spec claims demo sees 4 team convs but seed only places demo in 1 team (Mumbai City U-21). 3 DM convs is correct. Either add demo to more teams in seed or update spec wording."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "(tabs)/feed.tsx", "issue": "Missing `import { useRouter } from 'expo-router'` while using `const router = useRouter()` on line 18 — caused full-app red screen 'ReferenceError: useRouter is not defined' for every authenticated user. FIXED by testing agent.", "testID": "feed-screen", "priority": "CRITICAL (fixed)"}
+    ],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": [
+      {"component": "global styles", "issue": "Deprecation warnings on web: '\"shadow*\" style props are deprecated. Use \"boxShadow\"', '\"textShadow*\" style props are deprecated. Use \"textShadow\"', 'props.pointerEvents is deprecated. Use style.pointerEvents'. Carried over from iter1. Reference: e.g. /app/frontend/app/(tabs)/_layout.tsx and similar in feed.tsx/profile.tsx/challenges.tsx."}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_replay_api.py",
+    "/app/backend/tests/test_iter2_api.py",
+    "/app/test_reports/pytest/iter2_results.xml"
+  ],
+  "action_items": [
+    "CRITICAL: Implement per-account brute-force lockout in POST /api/auth/login (track failed_attempts + locked_until on the user doc; after 5 fails set locked_until = now + 15min; if locked_until > now, raise 429). Reset counter on success.",
+    "CRITICAL: Fix server.py:46 RateLimitExceeded handler — must return a starlette Response (use JSONResponse(status_code=429, ...)), not raise/return HTTPException. Currently any tripped @limiter.limit causes 500.",
+    "MINOR: Seed: add demo user to more team_specs (Hyderabad/Delhi/PBSP) if you want demo to see 4 team convs as spec says — or update the iteration request.",
+    "MINOR: Sweep deprecated RN-web style props (shadow* → boxShadow, textShadow* → textShadow, props.pointerEvents → style.pointerEvents)."
+  ],
+  "critical_code_review_comments": [
+    "server.py is now ~1268 lines including seed. Strongly recommend splitting into modules (auth.py, videos.py, messaging.py, teams.py, sponsors.py, premium.py, seed.py) before iter3.",
+    "Premium upgrade in /premium/status only fires when the calling user matches the session — but the update_one uses user['id'] from the JWT, not the session metadata['user_id']. If user A polls user B's session_id, A would be upgraded. Validate that txn.user_id == user['id'] before flipping premium.",
+    "Stripe webhook handler does not record event audit log or de-dupe by event_id; on a Stripe retry the same checkout.session.completed could increment side-effects (currently only $set + $addToSet, so idempotent in practice, but worth noting).",
+    "Login error returns 400 instead of 401 — semantic; also makes brute-force harder to detect from client. Recommend 401.",
+    "is_clean() is a simple token-level blocklist (no leet/substring matching). 'fuckyou' as a single token would pass since tokens are split by [a-z0-9']; only standalone 'fuck' is caught. Document this limitation or use a real moderation lib."
+  ],
+  "updated_files": [
+    "/app/frontend/app/(tabs)/feed.tsx — added `import { useRouter } from \"expo-router\";` (was missing, crashed app)",
+    "/app/backend/tests/test_iter2_api.py — new pytest suite (23 tests) for iter2 endpoints"
+  ],
+  "success_rate": {"backend": "96% (22/23 — lockout fails)", "frontend": "100% on critical iter2 flows after useRouter fix"},
+  "seed_data_creation": "No new seed required. Tests created fresh signup users (TEST_*) for join/apply/lockout isolation. No demo-data mutation beyond a TEST DM message + 1 sponsor application by demo. Note: iter2 seed already ran on backend startup (Seed complete: 11 users, 15 videos, 6 challenges, 5 tournaments, 6 opportunities, 4 teams, 5 sponsors).",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend public URL: https://athlete-hub-219.preview.emergentagent.com/api. Demo: demo@replay.com/Demo@123. iter2 tests at /app/backend/tests/test_iter2_api.py share pytest.* attrs across classes (team_id, sponsor_id, listing_id, dm_conv_id, session_id). When re-running BOTH suites back-to-back, the IP can hit the 5/min signup rate limit (currently 500 due to broken handler, will be 429 after fix) — wait 60s between runs OR run them with --tb=line to ignore. New iter2 frontend testIDs: feed-messages-btn (feed header), hub-{teams,sponsors,messages,premium} (explore), team-{id} cards on /teams, team-join-btn / team-open-chat-btn on /teams/[id], listing-{id} cards on /sponsors, apply-pitch-input + listing-apply-btn on /sponsors/listing/[id], conv-{id} rows on /messages, msg-input + msg-send on /messages/[id], premium-upgrade-btn on /premium, profile-premium-btn on profile.",
+  "rca_of_issue": "1) Brute-force lockout: missing implementation entirely. login() at server.py:213-218 verifies password and immediately raises 400 on mismatch; no read/write to failed_attempts or locked_until on the user doc. Repro: POST /api/auth/login with valid email + wrong pw 6 times → all 400. 2) Rate-limit 500: SlowAPI's add_exception_handler expects a callable returning Response; passing a lambda that returns HTTPException causes starlette to try `await response(scope, receive, send)` on the HTTPException object, raising TypeError → 500. Repro: hit POST /api/auth/signup 6 times within 60s → 6th returns HTTP 500 with stack trace. 3) Feed red-screen: missing import. (tabs)/feed.tsx used useRouter() without importing it from expo-router → ReferenceError at module-eval time, root-level crash. Mitigation already applied: added the import."
+}

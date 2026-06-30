@@ -6,6 +6,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import { api, COLORS, VideoT } from "@/src/lib/api";
 import { useAuth } from "@/src/lib/auth-context";
 
@@ -15,6 +16,7 @@ type StoryGroup = { user: any; stories: any[] };
 
 export default function Feed() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const tabBar = 60 + insets.bottom;
   const itemHeight = SCREEN_H - tabBar;
   const { user: me } = useAuth();
@@ -99,6 +101,7 @@ export default function Feed() {
             onLike={() => onLike(item)}
             onSave={() => onSave(item)}
             onComment={() => setCommentsFor(item)}
+            onOpenMessages={() => router.push("/messages")}
             topInset={insets.top}
             stories={stories}
             isFirst={index === 0}
@@ -122,11 +125,11 @@ export default function Feed() {
 }
 
 function FeedItem({
-  video, height, active, liked, saved, onLike, onSave, onComment, topInset, stories, isFirst,
+  video, height, active, liked, saved, onLike, onSave, onComment, onOpenMessages, topInset, stories, isFirst,
 }: {
   video: VideoT; height: number; active: boolean; liked: boolean; saved: boolean;
-  onLike: () => void; onSave: () => void; onComment: () => void; topInset: number;
-  stories: StoryGroup[]; isFirst: boolean;
+  onLike: () => void; onSave: () => void; onComment: () => void; onOpenMessages: () => void;
+  topInset: number; stories: StoryGroup[]; isFirst: boolean;
 }) {
   return (
     <View style={{ width: SCREEN_W, height, backgroundColor: "#000" }}>
@@ -149,6 +152,14 @@ function FeedItem({
               <Text style={s.tabIdle}>Following</Text>
               <Text style={s.tabIdle}>Local</Text>
             </View>
+            <TouchableOpacity
+              testID="feed-messages-btn"
+              onPress={onOpenMessages}
+              style={s.messagesBtn}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="paper-plane-outline" size={20} color="#fff" />
+            </TouchableOpacity>
           </View>
         )}
 
@@ -359,6 +370,7 @@ const s = StyleSheet.create({
   tabRow: { flexDirection: "row", gap: 16 },
   tabActive: { color: "#fff", fontWeight: "900", fontSize: 14, textShadowColor: "rgba(204,255,0,0.6)", textShadowRadius: 8 },
   tabIdle: { color: "rgba(255,255,255,0.65)", fontWeight: "600", fontSize: 14 },
+  messagesBtn: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(255,255,255,0.1)" },
   storiesWrap: { position: "absolute", left: 0, right: 0, zIndex: 9 },
   storyItem: { width: 64, alignItems: "center", gap: 6 },
   storyRing: {

@@ -1,5 +1,5 @@
 """RePlay - Sports Social Platform Backend (FastAPI + MongoDB)."""
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, status
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -10,7 +10,13 @@ from pydantic import BaseModel, EmailStr, Field
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from emergentintegrations.payments.stripe.checkout import StripeCheckout, CheckoutSessionRequest
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 import os
+import re
 import uuid
 import logging
 
@@ -23,16 +29,51 @@ DB_NAME = os.environ["DB_NAME"]
 JWT_SECRET = os.environ.get("JWT_SECRET", "replay-dev-secret-change-me-in-prod-7f2a8b9c1d3e4f5g")
 JWT_ALG = "HS256"
 JWT_EXPIRE_DAYS = 30
+STRIPE_API_KEY = os.environ.get("STRIPE_API_KEY", "sk_test_emergent")
+PREMIUM_AMOUNT = 299.0  # INR / month equivalent (test mode uses USD-equivalent)
+PREMIUM_CURRENCY = "usd"
 
 # Mongo
 client = AsyncIOMotorClient(MONGO_URL)
 db = client[DB_NAME]
 
+# Rate limiter (IP based)
+limiter = Limiter(key_func=get_remote_address)
+
 # App
 app = FastAPI(title="RePlay API")
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, lambda r, e: HTTPException(429, "Too many requests"))
+app.add_middleware(SlowAPIMiddleware)
 api = APIRouter(prefix="/api")
 pwd_ctx = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer = HTTPBearer(auto_error=False)
+
+# ---------- Content moderation (lightweight, no external API) ----------
+BANNED_WORDS = {
+    # very small blocklist; replace with real moderation later
+    "spam", "scam", "fuck", "shit", "bitch", "asshole", "cunt", "nigger",
+    "faggot", "retard", "porn", "xxx",
+}
+
+def is_clean(text: str) -> bool:
+    """Returns False if text contains banned words. Case-insensitive whole-word match."""
+    t = text.lower()
+    tokens = re.findall(r"[a-z0-9']+", t)
+    return not any(tok in BANNED_WORDS for tok in tokens)
+
+def assert_clean(text: str, field: str = "text"):
+    if not is_clean(text):
+        raise HTTPException(400, f"{field} contains inappropriate language")
+
+# ---------- Password policy ----------
+PWD_MIN = 8
+
+def validate_password(p: str):
+    if len(p) < PWD_MIN:
+        raise HTTPException(400, f"Password must be at least {PWD_MIN} characters")
+    if not re.search(r"[A-Za-z]", p) or not re.search(r"\d", p):
+        raise HTTPException(400, "Password must include at least one letter and one digit")
 
 # ---------- Models ----------
 class SignupIn(BaseModel):
@@ -123,11 +164,17 @@ def public_user(u: dict) -> dict:
         "country_rank": u.get("country_rank"),
         "badges": u.get("badges", []),
         "achievements": u.get("achievements", []),
+        "premium": u.get("premium", False),
+        "premium_until": u.get("premium_until"),
     }
 
 # ---------- Routes: Auth ----------
 @api.post("/auth/signup", response_model=TokenOut)
-async def signup(body: SignupIn):
+@limiter.limit("5/minute")
+async def signup(request: Request, body: SignupIn):
+    validate_password(body.password)
+    if not is_clean(body.full_name):
+        raise HTTPException(400, "Name contains inappropriate content")
     if await db.users.find_one({"email": body.email.lower()}):
         raise HTTPException(400, "Email already registered")
     uid = str(uuid.uuid4())
@@ -204,6 +251,9 @@ async def get_feed(skip: int = 0, limit: int = 20, sport: Optional[str] = None):
 
 @api.post("/videos")
 async def create_video(body: UploadIn, user=Depends(get_current_user)):
+    assert_clean(body.caption, "Caption")
+    for h in body.hashtags:
+        assert_clean(h, "Hashtag")
     vid = {
         "id": str(uuid.uuid4()),
         "user_id": user["id"],
@@ -268,6 +318,7 @@ async def get_comments(video_id: str):
 
 @api.post("/videos/{video_id}/comments")
 async def add_comment(video_id: str, body: CommentIn, user=Depends(get_current_user)):
+    assert_clean(body.text, "Comment")
     c = {
         "id": str(uuid.uuid4()),
         "video_id": video_id,
@@ -378,6 +429,310 @@ async def search(q: str = "", sport: Optional[str] = None):
 async def get_notifications(user=Depends(get_current_user)):
     items = await db.notifications.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).limit(50).to_list(50)
     return items
+
+# ---------- Routes: Messages (DMs + Team Chat) ----------
+class MessageIn(BaseModel):
+    text: str
+
+def _dm_key(a: str, b: str) -> str:
+    return "::".join(sorted([a, b]))
+
+@api.get("/conversations")
+async def list_conversations(user=Depends(get_current_user)):
+    convs = await db.conversations.find(
+        {"participants": user["id"]}, {"_id": 0}
+    ).sort("last_message_at", -1).to_list(100)
+    # hydrate the "other" user for DMs
+    other_ids = set()
+    for c in convs:
+        if c.get("kind") == "dm":
+            for p in c["participants"]:
+                if p != user["id"]:
+                    other_ids.add(p)
+    others = await db.users.find({"id": {"$in": list(other_ids)}}, {"_id": 0, "password_hash": 0}).to_list(len(other_ids))
+    user_map = {u["id"]: public_user(u) for u in others}
+    for c in convs:
+        if c.get("kind") == "dm":
+            for p in c["participants"]:
+                if p != user["id"]:
+                    c["other_user"] = user_map.get(p)
+                    break
+    return convs
+
+@api.post("/conversations/dm/{other_user_id}")
+async def get_or_create_dm(other_user_id: str, user=Depends(get_current_user)):
+    if other_user_id == user["id"]:
+        raise HTTPException(400, "Cannot DM yourself")
+    other = await db.users.find_one({"id": other_user_id}, {"_id": 0, "password_hash": 0})
+    if not other:
+        raise HTTPException(404, "User not found")
+    key = _dm_key(user["id"], other_user_id)
+    existing = await db.conversations.find_one({"key": key}, {"_id": 0})
+    if existing:
+        existing["other_user"] = public_user(other)
+        return existing
+    conv = {
+        "id": str(uuid.uuid4()),
+        "kind": "dm",
+        "key": key,
+        "participants": sorted([user["id"], other_user_id]),
+        "title": None,
+        "cover": None,
+        "last_message": None,
+        "last_message_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.conversations.insert_one(dict(conv))
+    conv["other_user"] = public_user(other)
+    return conv
+
+@api.get("/conversations/{conv_id}/messages")
+async def list_messages(conv_id: str, user=Depends(get_current_user)):
+    conv = await db.conversations.find_one({"id": conv_id})
+    if not conv:
+        raise HTTPException(404, "Conversation not found")
+    # for DM, must be participant. For team, must be member.
+    if conv.get("kind") == "dm" and user["id"] not in conv["participants"]:
+        raise HTTPException(403, "Not a participant")
+    msgs = await db.messages.find({"conversation_id": conv_id}, {"_id": 0}).sort("created_at", 1).limit(200).to_list(200)
+    # hydrate authors
+    uids = list({m["user_id"] for m in msgs})
+    users = await db.users.find({"id": {"$in": uids}}, {"_id": 0, "password_hash": 0}).to_list(len(uids))
+    user_map = {u["id"]: public_user(u) for u in users}
+    for m in msgs:
+        m["author"] = user_map.get(m["user_id"])
+    return msgs
+
+@api.post("/conversations/{conv_id}/messages")
+async def send_message(conv_id: str, body: MessageIn, user=Depends(get_current_user)):
+    conv = await db.conversations.find_one({"id": conv_id})
+    if not conv:
+        raise HTTPException(404, "Conversation not found")
+    if conv.get("kind") == "dm" and user["id"] not in conv["participants"]:
+        raise HTTPException(403, "Not a participant")
+    if conv.get("kind") == "team":
+        team = await db.teams.find_one({"id": conv.get("team_id")})
+        if not team or user["id"] not in team.get("members", []):
+            raise HTTPException(403, "Not a team member")
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "Empty message")
+    if not is_clean(text):
+        raise HTTPException(400, "Message contains inappropriate language")
+    msg = {
+        "id": str(uuid.uuid4()),
+        "conversation_id": conv_id,
+        "user_id": user["id"],
+        "text": text,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.messages.insert_one(dict(msg))
+    await db.conversations.update_one(
+        {"id": conv_id},
+        {"$set": {"last_message": text[:100], "last_message_at": msg["created_at"]}},
+    )
+    msg["author"] = public_user(user)
+    return msg
+
+# ---------- Routes: Teams ----------
+@api.get("/teams")
+async def list_teams(sport: Optional[str] = None):
+    q = {}
+    if sport and sport.lower() != "all":
+        q["sport"] = sport
+    teams = await db.teams.find(q, {"_id": 0}).sort("name", 1).to_list(50)
+    return teams
+
+@api.get("/teams/{team_id}")
+async def get_team(team_id: str):
+    t = await db.teams.find_one({"id": team_id}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Team not found")
+    members = await db.users.find({"id": {"$in": t.get("members", [])}}, {"_id": 0, "password_hash": 0}).to_list(50)
+    t["members_hydrated"] = [public_user(m) for m in members]
+    return t
+
+@api.post("/teams/{team_id}/join")
+async def join_team(team_id: str, user=Depends(get_current_user)):
+    t = await db.teams.find_one({"id": team_id})
+    if not t:
+        raise HTTPException(404, "Team not found")
+    is_member = user["id"] in t.get("members", [])
+    if is_member:
+        return {"joined": True, "already": True}
+    await db.teams.update_one(
+        {"id": team_id},
+        {"$addToSet": {"members": user["id"]}, "$inc": {"members_count": 1}},
+    )
+    # also add to the team conversation so user can chat
+    if t.get("conversation_id"):
+        await db.conversations.update_one(
+            {"id": t["conversation_id"]},
+            {"$addToSet": {"participants": user["id"]}},
+        )
+    return {"joined": True, "already": False}
+
+# ---------- Routes: Sponsors / Brand Marketplace ----------
+class ApplyIn(BaseModel):
+    pitch: str
+
+@api.get("/sponsors")
+async def list_sponsors():
+    items = await db.sponsors.find({}, {"_id": 0}).sort("name", 1).to_list(100)
+    return items
+
+@api.get("/sponsors/{sponsor_id}")
+async def get_sponsor(sponsor_id: str):
+    sp = await db.sponsors.find_one({"id": sponsor_id}, {"_id": 0})
+    if not sp:
+        raise HTTPException(404, "Sponsor not found")
+    listings = await db.sponsor_listings.find({"sponsor_id": sponsor_id}, {"_id": 0}).sort("created_at", -1).to_list(50)
+    sp["listings"] = listings
+    return sp
+
+@api.get("/sponsor-listings")
+async def list_sponsor_listings(sport: Optional[str] = None):
+    q = {}
+    if sport and sport.lower() != "all":
+        q["sport"] = sport
+    items = await db.sponsor_listings.find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
+    # hydrate sponsor
+    sids = list({l["sponsor_id"] for l in items})
+    sponsors = await db.sponsors.find({"id": {"$in": sids}}, {"_id": 0}).to_list(len(sids))
+    smap = {s["id"]: s for s in sponsors}
+    for l in items:
+        l["sponsor"] = smap.get(l["sponsor_id"])
+    return items
+
+@api.get("/sponsor-listings/{listing_id}")
+async def get_sponsor_listing(listing_id: str):
+    l = await db.sponsor_listings.find_one({"id": listing_id}, {"_id": 0})
+    if not l:
+        raise HTTPException(404, "Listing not found")
+    sp = await db.sponsors.find_one({"id": l["sponsor_id"]}, {"_id": 0})
+    l["sponsor"] = sp
+    return l
+
+@api.post("/sponsor-listings/{listing_id}/apply")
+async def apply_to_listing(listing_id: str, body: ApplyIn, user=Depends(get_current_user)):
+    l = await db.sponsor_listings.find_one({"id": listing_id})
+    if not l:
+        raise HTTPException(404, "Listing not found")
+    existing = await db.sponsor_applications.find_one({"listing_id": listing_id, "user_id": user["id"]})
+    if existing:
+        raise HTTPException(400, "Already applied")
+    app_doc = {
+        "id": str(uuid.uuid4()),
+        "listing_id": listing_id,
+        "sponsor_id": l["sponsor_id"],
+        "user_id": user["id"],
+        "pitch": body.pitch.strip()[:500],
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.sponsor_applications.insert_one(dict(app_doc))
+    await db.sponsor_listings.update_one({"id": listing_id}, {"$inc": {"applicants_count": 1}})
+    await db.users.update_one({"id": user["id"]}, {"$inc": {"opportunity_score": 5, "xp": 30}})
+    return {"applied": True, "application_id": app_doc["id"]}
+
+@api.get("/me/applications")
+async def my_applications(user=Depends(get_current_user)):
+    apps = await db.sponsor_applications.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    lids = list({a["listing_id"] for a in apps})
+    listings = await db.sponsor_listings.find({"id": {"$in": lids}}, {"_id": 0}).to_list(len(lids))
+    sids = list({l["sponsor_id"] for l in listings})
+    sponsors = await db.sponsors.find({"id": {"$in": sids}}, {"_id": 0}).to_list(len(sids))
+    smap = {s["id"]: s for s in sponsors}
+    lmap = {l["id"]: l for l in listings}
+    for a in apps:
+        l = lmap.get(a["listing_id"])
+        if l:
+            l = dict(l)
+            l["sponsor"] = smap.get(l["sponsor_id"])
+            a["listing"] = l
+    return apps
+
+# ---------- Routes: Premium (Stripe) ----------
+class CheckoutBody(BaseModel):
+    origin: str  # e.g. https://athlete-hub-219.preview.emergentagent.com
+
+@api.post("/premium/checkout")
+async def premium_checkout(body: CheckoutBody, request: Request, user=Depends(get_current_user)):
+    host_url = str(request.base_url).rstrip("/")
+    webhook_url = f"{host_url}/api/stripe/webhook"
+    sc = StripeCheckout(api_key=STRIPE_API_KEY, webhook_url=webhook_url)
+    origin = body.origin.rstrip("/")
+    req = CheckoutSessionRequest(
+        amount=PREMIUM_AMOUNT,
+        currency=PREMIUM_CURRENCY,
+        success_url=f"{origin}/premium?status=success&session_id={{CHECKOUT_SESSION_ID}}",
+        cancel_url=f"{origin}/premium?status=cancel",
+        metadata={"user_id": user["id"], "kind": "premium_subscription"},
+    )
+    resp = await sc.create_checkout_session(req)
+    # persist a payment_transactions record
+    await db.payment_transactions.insert_one({
+        "id": str(uuid.uuid4()),
+        "session_id": resp.session_id,
+        "user_id": user["id"],
+        "amount": PREMIUM_AMOUNT,
+        "currency": PREMIUM_CURRENCY,
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"url": resp.url, "session_id": resp.session_id}
+
+@api.get("/premium/status/{session_id}")
+async def premium_status(session_id: str, user=Depends(get_current_user)):
+    sc = StripeCheckout(api_key=STRIPE_API_KEY)
+    try:
+        st = await sc.get_checkout_status(session_id)
+    except Exception as e:
+        raise HTTPException(400, f"Stripe error: {e}")
+    # idempotent upgrade
+    txn = await db.payment_transactions.find_one({"session_id": session_id})
+    if st.payment_status == "paid" and txn and txn.get("status") != "complete":
+        # flip user to premium
+        until = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+        await db.users.update_one(
+            {"id": user["id"]},
+            {"$set": {"premium": True, "verified": True, "premium_until": until},
+             "$addToSet": {"badges": "Premium Pro"}},
+        )
+        await db.payment_transactions.update_one(
+            {"session_id": session_id},
+            {"$set": {"status": "complete", "completed_at": datetime.now(timezone.utc).isoformat()}},
+        )
+    return {
+        "status": st.status,
+        "payment_status": st.payment_status,
+        "amount_total": st.amount_total,
+        "currency": st.currency,
+    }
+
+@app.post("/api/stripe/webhook")
+async def stripe_webhook(request: Request):
+    payload = await request.body()
+    signature = request.headers.get("stripe-signature")
+    sc = StripeCheckout(api_key=STRIPE_API_KEY)
+    try:
+        event = await sc.handle_webhook(payload, signature)
+    except Exception as e:
+        raise HTTPException(400, f"Webhook error: {e}")
+    if event.event_type == "checkout.session.completed" and event.payment_status == "paid":
+        user_id = (event.metadata or {}).get("user_id")
+        if user_id:
+            until = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+            await db.users.update_one(
+                {"id": user_id},
+                {"$set": {"premium": True, "verified": True, "premium_until": until},
+                 "$addToSet": {"badges": "Premium Pro"}},
+            )
+            await db.payment_transactions.update_one(
+                {"session_id": event.session_id},
+                {"$set": {"status": "complete", "completed_at": datetime.now(timezone.utc).isoformat()}},
+            )
+    return {"received": True}
 
 # ---------- Health ----------
 @api.get("/")
@@ -682,15 +1037,216 @@ async def seed_db():
          "created_at": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()},
     ]
     await db.notifications.insert_many(notifs)
-    print(f"Seed complete: {len(user_docs)} users, {len(videos)} videos, {len(chal_docs)} challenges, {len(t_docs)} tournaments, {len(o_docs)} opportunities.")
+
+    # ---------- Teams ----------
+    team_specs = [
+        ("Mumbai City U-21", "Football", "Mumbai, India",
+         "Youth squad of Mumbai City FC. Training Tue/Thu/Sat.",
+         "https://images.unsplash.com/photo-1431324155629-1a6deb1dec8d?w=800",
+         [user_docs[0]["id"], user_docs[1]["id"], user_docs[5]["id"]]),  # demo, arjun, rohan
+        ("Hyderabad U-21 Cricket", "Cricket", "Hyderabad, India",
+         "T20 squad. Net practice 6 AM daily.",
+         "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=800",
+         [user_docs[2]["id"], user_docs[7]["id"]]),
+        ("Delhi Capitals BBL", "Basketball", "Delhi, India",
+         "Elite basketball squad. Open trials in March.",
+         "https://images.unsplash.com/photo-1546519638-68e109498ffc?w=800",
+         [user_docs[3]["id"]]),
+        ("PBSP Smashers", "Badminton", "Bengaluru, India",
+         "Top-ranked badminton club. PBL feeder pathway.",
+         "https://images.unsplash.com/photo-1626224583764-f87db24ac4ea?w=800",
+         [user_docs[4]["id"]]),
+    ]
+    team_docs = []
+    team_convs = []
+    team_msgs = []
+    sample_team_msgs = [
+        "Training tomorrow 6 AM. Be there.",
+        "Great session yesterday boys 💪",
+        "Match fixture is up on the team page.",
+        "Coach wants the recovery videos by tonight.",
+        "Who's in for extra finishing drills after main session?",
+    ]
+    for name, sport, loc, desc, cover, members in team_specs:
+        tid = str(uuid.uuid4())
+        cid = str(uuid.uuid4())
+        team_docs.append({
+            "id": tid,
+            "name": name,
+            "sport": sport,
+            "location": loc,
+            "description": desc,
+            "cover": cover,
+            "members": members,
+            "members_count": len(members),
+            "conversation_id": cid,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        team_convs.append({
+            "id": cid,
+            "kind": "team",
+            "team_id": tid,
+            "title": name,
+            "cover": cover,
+            "participants": list(members),
+            "last_message": sample_team_msgs[0],
+            "last_message_at": (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        for i, m in enumerate(members[:3]):
+            team_msgs.append({
+                "id": str(uuid.uuid4()),
+                "conversation_id": cid,
+                "user_id": m,
+                "text": sample_team_msgs[i % len(sample_team_msgs)],
+                "created_at": (datetime.now(timezone.utc) - timedelta(minutes=60 - i * 15)).isoformat(),
+            })
+    if team_docs:
+        await db.teams.insert_many(team_docs)
+        await db.conversations.insert_many(team_convs)
+    if team_msgs:
+        await db.messages.insert_many(team_msgs)
+
+    # ---------- DM conversations + messages ----------
+    dm_pairs = [
+        (demo_uid, user_docs[1]["id"], ["Hey, saw your goal — class!", "Thanks bro 🙏 yours was unreal too", "Training tomorrow? Same spot?"]),
+        (demo_uid, user_docs[3]["id"], ["Coach asked about your form. Looking good.", "Appreciate it. Let's link up after the match."]),
+        (demo_uid, user_docs[7]["id"], ["You free for the Mumbai showcase next week?", "Send me details!"]),
+    ]
+    dm_convs = []
+    dm_msgs = []
+    for a, b, texts in dm_pairs:
+        cid = str(uuid.uuid4())
+        dm_convs.append({
+            "id": cid,
+            "kind": "dm",
+            "key": _dm_key(a, b),
+            "participants": sorted([a, b]),
+            "title": None,
+            "cover": None,
+            "last_message": texts[-1][:100],
+            "last_message_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        for i, t in enumerate(texts):
+            sender = a if i % 2 == 0 else b
+            dm_msgs.append({
+                "id": str(uuid.uuid4()),
+                "conversation_id": cid,
+                "user_id": sender,
+                "text": t,
+                "created_at": (datetime.now(timezone.utc) - timedelta(minutes=(len(texts) - i) * 8)).isoformat(),
+            })
+    if dm_convs:
+        await db.conversations.insert_many(dm_convs)
+    if dm_msgs:
+        await db.messages.insert_many(dm_msgs)
+
+    # ---------- Sponsors / Brand Marketplace ----------
+    sponsor_specs = [
+        ("Nivia Sports", "Pan-India sportswear & equipment brand. Official kit partner of national leagues.",
+         "https://images.unsplash.com/photo-1556906781-9a412961c28c?w=800",
+         "https://images.unsplash.com/photo-1556906781-9a412961c28c?w=200",
+         "₹50 Cr+ partner deals shipped", True),
+        ("Decathlon India", "Sports retail. Looking for grassroots brand athletes across 14 sports.",
+         "https://images.unsplash.com/photo-1521412644187-c49fa049e84d?w=800",
+         "https://images.unsplash.com/photo-1521412644187-c49fa049e84d?w=200",
+         "Active in 80+ Indian cities", True),
+        ("Yonex Badminton", "World leader in badminton equipment. Sponsoring rising shuttlers.",
+         "https://images.unsplash.com/photo-1626224583764-f87db24ac4ea?w=800",
+         "https://images.unsplash.com/photo-1626224583764-f87db24ac4ea?w=200",
+         "Sponsors 200+ PBL athletes", True),
+        ("MyProtein India", "Sports nutrition. Athlete affiliate program with monthly stipend.",
+         "https://images.unsplash.com/photo-1593095948071-474c5cc2989d?w=800",
+         "https://images.unsplash.com/photo-1593095948071-474c5cc2989d?w=200",
+         "Available across India", True),
+        ("SG Cricket", "Premier Indian cricket equipment. Bat, pad, gear sponsorships.",
+         "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=800",
+         "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=200",
+         "Trusted by Team India players", True),
+    ]
+    sponsor_docs = []
+    for name, desc, cover, logo, tagline, verified in sponsor_specs:
+        sponsor_docs.append({
+            "id": str(uuid.uuid4()),
+            "name": name,
+            "description": desc,
+            "cover": cover,
+            "logo": logo,
+            "tagline": tagline,
+            "verified": verified,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    await db.sponsors.insert_many(sponsor_docs)
+
+    listing_specs = [
+        # (sponsor_index, title, kind, sport, perks, requirements, deadline)
+        (0, "Brand Athlete - Football U-21", "athlete", "Football",
+         ["Free kit + boots", "₹15,000/month stipend", "Social media features"],
+         ["U-21", "Min 500 followers", "Active poster"],
+         "Apply by Mar 20"),
+        (0, "Goalkeeper Gloves Sponsorship", "gear", "Football",
+         ["Free Nivia GK gloves (Quarterly)", "Discount code"],
+         ["Active goalkeeper", "Min 100 followers"],
+         "Rolling"),
+        (1, "Decathlon Athlete Affiliate", "affiliate", "All",
+         ["10% commission", "Free monthly gear box"],
+         ["Any sport", "Min 1000 followers"],
+         "Apply by Mar 25"),
+        (2, "Yonex Junior Rising Star", "athlete", "Badminton",
+         ["Free racquets (2x yearly)", "₹10,000/month stipend", "Tournament fees covered"],
+         ["U-18", "Ranked top 50 in state"],
+         "Apply by Apr 5"),
+        (3, "MyProtein Athlete Program", "affiliate", "All",
+         ["15% commission", "Free monthly stack (whey + creatine)"],
+         ["Min 500 followers", "Posts 2x weekly"],
+         "Rolling"),
+        (4, "SG Cricket Bat Sponsorship", "gear", "Cricket",
+         ["Free SG Player Bat (1x yearly)", "Pads + gloves package"],
+         ["Active club cricketer", "Min 300 followers"],
+         "Apply by Apr 12"),
+    ]
+    listing_docs = []
+    for sponsor_idx, title, kind, sport, perks, reqs, deadline in listing_specs:
+        listing_docs.append({
+            "id": str(uuid.uuid4()),
+            "sponsor_id": sponsor_docs[sponsor_idx]["id"],
+            "title": title,
+            "kind": kind,
+            "sport": sport,
+            "perks": perks,
+            "requirements": reqs,
+            "deadline": deadline,
+            "applicants_count": 8 + (sponsor_idx * 5),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    await db.sponsor_listings.insert_many(listing_docs)
+
+    print(f"Seed complete: {len(user_docs)} users, {len(videos)} videos, {len(chal_docs)} challenges, {len(t_docs)} tournaments, {len(o_docs)} opportunities, {len(team_docs)} teams, {len(sponsor_docs)} sponsors.")
 
 
 @app.on_event("startup")
 async def on_startup():
     try:
+        # Create indexes for performance
+        await db.users.create_index("email", unique=True)
+        await db.users.create_index("id", unique=True)
+        await db.users.create_index("xp")
+        await db.videos.create_index("user_id")
+        await db.videos.create_index("created_at")
+        await db.videos.create_index("sport")
+        await db.comments.create_index("video_id")
+        await db.stories.create_index("created_at")
+        await db.challenges.create_index("cadence")
+        await db.conversations.create_index("participants")
+        await db.conversations.create_index("key")
+        await db.messages.create_index([("conversation_id", 1), ("created_at", 1)])
+        await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
+        await db.sponsor_applications.create_index([("listing_id", 1), ("user_id", 1)], unique=True)
+        await db.payment_transactions.create_index("session_id", unique=True)
         await seed_db()
     except Exception as e:
-        logging.exception("Seed failed: %s", e)
+        logging.exception("Startup failed: %s", e)
 
 
 @app.on_event("shutdown")

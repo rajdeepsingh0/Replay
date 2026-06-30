@@ -129,6 +129,39 @@ export const api = {
 
   // Notifications
   notifications: () => request<any[]>("/notifications", {}, true),
+
+  // Messages / DMs / Team Chat
+  conversations: () => request<any[]>("/conversations", {}, true),
+  startDM: (otherUserId: string) => request<any>(`/conversations/dm/${otherUserId}`, { method: "POST" }, true),
+  messages: (convId: string) => request<any[]>(`/conversations/${convId}/messages`, {}, true),
+  sendMessage: (convId: string, text: string) =>
+    request<any>(`/conversations/${convId}/messages`, { method: "POST", body: JSON.stringify({ text }) }, true),
+
+  // Teams
+  teams: (sport?: string) => request<any[]>(`/teams${sport && sport !== "All" ? `?sport=${sport}` : ""}`),
+  team: (id: string) => request<any>(`/teams/${id}`),
+  joinTeam: (id: string) => request<{ joined: boolean; already: boolean }>(`/teams/${id}/join`, { method: "POST" }, true),
+
+  // Sponsors
+  sponsors: () => request<any[]>("/sponsors"),
+  sponsor: (id: string) => request<any>(`/sponsors/${id}`),
+  sponsorListings: (sport?: string) =>
+    request<any[]>(`/sponsor-listings${sport && sport !== "All" ? `?sport=${sport}` : ""}`),
+  sponsorListing: (id: string) => request<any>(`/sponsor-listings/${id}`),
+  applyToListing: (id: string, pitch: string) =>
+    request<{ applied: boolean }>(`/sponsor-listings/${id}/apply`, { method: "POST", body: JSON.stringify({ pitch }) }, true),
+  myApplications: () => request<any[]>("/me/applications", {}, true),
+
+  // Premium
+  premiumCheckout: (origin: string) =>
+    request<{ url: string; session_id: string }>("/premium/checkout", {
+      method: "POST",
+      body: JSON.stringify({ origin }),
+    }, true),
+  premiumStatus: (sessionId: string) =>
+    request<{ status: string; payment_status: string; amount_total: number; currency: string }>(
+      `/premium/status/${sessionId}`, {}, true
+    ),
 };
 
 export const COLORS = {
