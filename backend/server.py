@@ -15,6 +15,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
+from fastapi.responses import JSONResponse
 import os
 import re
 import uuid
@@ -43,7 +44,10 @@ limiter = Limiter(key_func=get_remote_address)
 # App
 app = FastAPI(title="RePlay API")
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, lambda r, e: HTTPException(429, "Too many requests"))
+app.add_exception_handler(
+    RateLimitExceeded,
+    lambda r, e: JSONResponse({"detail": "Too many requests"}, status_code=429),
+)
 app.add_middleware(SlowAPIMiddleware)
 api = APIRouter(prefix="/api")
 pwd_ctx = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -211,10 +215,27 @@ async def signup(request: Request, body: SignupIn):
     return {"access_token": create_token(uid), "token_type": "bearer", "user": public_user(user_doc)}
 
 @api.post("/auth/login", response_model=TokenOut)
-async def login(body: LoginIn):
+@limiter.limit("10/minute")
+async def login(request: Request, body: LoginIn):
     user = await db.users.find_one({"email": body.email.lower()})
+    if user:
+        locked_until = user.get("locked_until")
+        if locked_until and datetime.fromisoformat(locked_until) > datetime.now(timezone.utc):
+            raise HTTPException(429, "Account temporarily locked. Try again in 15 minutes.")
     if not user or not verify_pw(body.password, user["password_hash"]):
+        if user:
+            failed = (user.get("failed_logins") or 0) + 1
+            update: dict = {"failed_logins": failed}
+            if failed >= 5:
+                update["locked_until"] = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+                update["failed_logins"] = 0
+            await db.users.update_one({"id": user["id"]}, {"$set": update})
         raise HTTPException(400, "Invalid email or password")
+    # Success — reset lockout state
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"failed_logins": 0, "locked_until": None, "last_login": datetime.now(timezone.utc).isoformat()}},
+    )
     return {"access_token": create_token(user["id"]), "token_type": "bearer", "user": public_user(user)}
 
 @api.get("/auth/me")
@@ -689,10 +710,11 @@ async def premium_status(session_id: str, user=Depends(get_current_user)):
         st = await sc.get_checkout_status(session_id)
     except Exception as e:
         raise HTTPException(400, f"Stripe error: {e}")
-    # idempotent upgrade
+    # idempotent upgrade — but only if the session was created by THIS user
     txn = await db.payment_transactions.find_one({"session_id": session_id})
-    if st.payment_status == "paid" and txn and txn.get("status") != "complete":
-        # flip user to premium
+    if not txn or txn.get("user_id") != user["id"]:
+        raise HTTPException(403, "Session does not belong to current user")
+    if st.payment_status == "paid" and txn.get("status") != "complete":
         until = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
         await db.users.update_one(
             {"id": user["id"]},
