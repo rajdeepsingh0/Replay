@@ -190,34 +190,42 @@ function FeedItem({
           </View>
         )}
 
-        {/* Right action rail */}
+        {/* Right action rail — sports scorecard style, not IG/TikTok */}
         <View style={s.rail}>
-          <ActionBtn
-            testID={`feed-like-${video.id}`}
-            icon={liked ? "heart" : "heart-outline"}
-            color={liked ? COLORS.accent : "#fff"}
-            label={fmt(video.likes_count)}
+          <ActionTile
+            testID={`feed-hype-${video.id}`}
+            icon={liked ? "flame" : "flame-outline"}
+            label="HYPE"
+            count={fmt(video.likes_count)}
+            accent="#FF6B00"
+            active={liked}
             onPress={onLike}
           />
-          <ActionBtn
-            testID={`feed-comment-${video.id}`}
-            icon="chatbubble-outline"
-            color="#fff"
-            label={fmt(video.comments_count)}
+          <ActionTile
+            testID={`feed-voice-${video.id}`}
+            icon="megaphone-outline"
+            label="VOICE"
+            count={fmt(video.comments_count)}
+            accent={COLORS.secondary}
+            active={false}
             onPress={onComment}
           />
-          <ActionBtn
-            testID={`feed-save-${video.id}`}
-            icon={saved ? "bookmark" : "bookmark-outline"}
-            color={saved ? COLORS.primary : "#fff"}
-            label={fmt(video.saves_count)}
+          <ActionTile
+            testID={`feed-bank-${video.id}`}
+            icon={saved ? "ribbon" : "ribbon-outline"}
+            label="BANK"
+            count={fmt(video.saves_count)}
+            accent={COLORS.primary}
+            active={saved}
             onPress={onSave}
           />
-          <ActionBtn
-            testID={`feed-share-${video.id}`}
-            icon="paper-plane-outline"
-            color="#fff"
-            label="Share"
+          <ActionTile
+            testID={`feed-boost-${video.id}`}
+            icon="rocket-outline"
+            label="BOOST"
+            count="Send"
+            accent={COLORS.accent}
+            active={false}
             onPress={() => {}}
           />
         </View>
@@ -261,11 +269,20 @@ function FeedItem({
   );
 }
 
-function ActionBtn({ testID, icon, color, label, onPress }: any) {
+function ActionTile({
+  testID, icon, label, count, accent, active, onPress,
+}: {
+  testID: string; icon: any; label: string; count: string;
+  accent: string; active: boolean; onPress: () => void;
+}) {
   return (
-    <TouchableOpacity testID={testID} onPress={onPress} style={s.action} activeOpacity={0.7}>
-      <Ionicons name={icon} size={30} color={color} />
-      <Text style={s.actionLabel}>{label}</Text>
+    <TouchableOpacity testID={testID} onPress={onPress} activeOpacity={0.75} style={s.tileWrap}>
+      <View style={[s.tile, active && { borderColor: accent, backgroundColor: "rgba(255,255,255,0.06)" }]}>
+        <Ionicons name={icon} size={22} color={active ? accent : "#fff"} />
+        <Text style={[s.tileCount, active && { color: accent }]} numberOfLines={1}>{count}</Text>
+        <View style={[s.tileBar, { backgroundColor: accent, opacity: active ? 1 : 0.4 }]} />
+      </View>
+      <Text style={s.tileLabel}>{label}</Text>
     </TouchableOpacity>
   );
 }
@@ -384,9 +401,17 @@ const s = StyleSheet.create({
     backgroundColor: COLORS.primary, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999,
   },
   playBadgeText: { color: "#0A0A0A", fontSize: 11, fontWeight: "900" },
-  rail: { position: "absolute", right: 12, bottom: 180, gap: 20, alignItems: "center" },
-  action: { alignItems: "center", gap: 4 },
-  actionLabel: { color: "#fff", fontSize: 11, fontWeight: "700" },
+  rail: { position: "absolute", right: 10, bottom: 160, gap: 10, alignItems: "center" },
+  tileWrap: { alignItems: "center", gap: 3 },
+  tile: {
+    width: 56, height: 60, borderRadius: 10, backgroundColor: "rgba(0,0,0,0.55)",
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.15)",
+    alignItems: "center", justifyContent: "center", gap: 2,
+    overflow: "hidden",
+  },
+  tileCount: { color: "#fff", fontSize: 11, fontWeight: "900", letterSpacing: 0.3, marginTop: 2 },
+  tileBar: { position: "absolute", bottom: 0, left: 0, right: 0, height: 3 },
+  tileLabel: { color: "rgba(255,255,255,0.7)", fontSize: 8, fontWeight: "900", letterSpacing: 1.2 },
   bottomOverlay: { position: "absolute", left: 0, right: 60, bottom: 24, paddingHorizontal: 16, gap: 10 },
   authorRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   authorAvatar: { width: 38, height: 38, borderRadius: 19, borderWidth: 2, borderColor: COLORS.primary },
