@@ -36,17 +36,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = async (email: string, password: string) => {
     const r = await api.login({ email, password });
     await setToken(r.access_token);
+    if (r.refresh_token) await storage.secureSet("replay_refresh", r.refresh_token);
     setUser(r.user);
   };
 
   const signup = async (body: any) => {
     const r = await api.signup(body);
     await setToken(r.access_token);
+    if (r.refresh_token) await storage.secureSet("replay_refresh", r.refresh_token);
     setUser(r.user);
   };
 
   const logout = async () => {
+    const rt = await storage.secureGet<string>("replay_refresh", "");
+    if (rt) { try { await api.logout(rt); } catch {} }
     await clearToken();
+    await storage.secureRemove("replay_refresh");
     setUser(null);
   };
 

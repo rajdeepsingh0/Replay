@@ -30,6 +30,7 @@ DB_NAME = os.environ["DB_NAME"]
 JWT_SECRET = os.environ.get("JWT_SECRET", "replay-dev-secret-change-me-in-prod-7f2a8b9c1d3e4f5g")
 JWT_ALG = "HS256"
 JWT_EXPIRE_DAYS = 30
+JWT_REFRESH_DAYS = 90
 STRIPE_API_KEY = os.environ.get("STRIPE_API_KEY", "sk_test_emergent")
 PREMIUM_AMOUNT = 299.0  # INR / month equivalent (test mode uses USD-equivalent)
 PREMIUM_CURRENCY = "usd"
@@ -49,6 +50,16 @@ app.add_exception_handler(
     lambda r, e: JSONResponse({"detail": "Too many requests"}, status_code=429),
 )
 app.add_middleware(SlowAPIMiddleware)
+
+# Structured request logging middleware
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    rid = request.headers.get("x-request-id") or str(uuid.uuid4())[:8]
+    request.state.request_id = rid
+    response = await call_next(request)
+    response.headers["x-request-id"] = rid
+    return response
+
 api = APIRouter(prefix="/api")
 pwd_ctx = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer = HTTPBearer(auto_error=False)
@@ -95,8 +106,12 @@ class LoginIn(BaseModel):
 
 class TokenOut(BaseModel):
     access_token: str
+    refresh_token: Optional[str] = None
     token_type: str = "bearer"
     user: dict
+
+class RefreshIn(BaseModel):
+    refresh_token: str
 
 class CommentIn(BaseModel):
     text: str
@@ -125,7 +140,17 @@ def verify_pw(p: str, h: str) -> bool:
 def create_token(user_id: str) -> str:
     payload = {
         "sub": user_id,
+        "typ": "access",
         "exp": datetime.now(timezone.utc) + timedelta(days=JWT_EXPIRE_DAYS),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
+
+def create_refresh_token(user_id: str, jti: str) -> str:
+    payload = {
+        "sub": user_id,
+        "typ": "refresh",
+        "jti": jti,
+        "exp": datetime.now(timezone.utc) + timedelta(days=JWT_REFRESH_DAYS),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
 
@@ -134,10 +159,15 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
         raise HTTPException(401, "Missing token")
     try:
         payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])
+        if payload.get("typ") not in (None, "access"):
+            raise HTTPException(401, "Wrong token type")
         user_id = payload.get("sub")
     except JWTError:
         raise HTTPException(401, "Invalid token")
-    user = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+    user = await db.users.find_one(
+        {"id": user_id, "$or": [{"deleted_at": None}, {"deleted_at": {"$exists": False}}]},
+        {"_id": 0, "password_hash": 0},
+    )
     if not user:
         raise HTTPException(401, "User not found")
     return user
@@ -212,7 +242,14 @@ async def signup(request: Request, body: SignupIn):
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.users.insert_one(user_doc)
-    return {"access_token": create_token(uid), "token_type": "bearer", "user": public_user(user_doc)}
+    jti = str(uuid.uuid4())
+    await db.refresh_tokens.insert_one({"jti": jti, "user_id": uid, "revoked": False, "created_at": datetime.now(timezone.utc).isoformat()})
+    return {
+        "access_token": create_token(uid),
+        "refresh_token": create_refresh_token(uid, jti),
+        "token_type": "bearer",
+        "user": public_user(user_doc),
+    }
 
 @api.post("/auth/login", response_model=TokenOut)
 @limiter.limit("10/minute")
@@ -236,7 +273,59 @@ async def login(request: Request, body: LoginIn):
         {"id": user["id"]},
         {"$set": {"failed_logins": 0, "locked_until": None, "last_login": datetime.now(timezone.utc).isoformat()}},
     )
-    return {"access_token": create_token(user["id"]), "token_type": "bearer", "user": public_user(user)}
+    jti = str(uuid.uuid4())
+    await db.refresh_tokens.insert_one({"jti": jti, "user_id": user["id"], "revoked": False, "created_at": datetime.now(timezone.utc).isoformat()})
+    return {
+        "access_token": create_token(user["id"]),
+        "refresh_token": create_refresh_token(user["id"], jti),
+        "token_type": "bearer",
+        "user": public_user(user),
+    }
+
+@api.post("/auth/refresh")
+async def refresh_token(body: RefreshIn):
+    try:
+        payload = jwt.decode(body.refresh_token, JWT_SECRET, algorithms=[JWT_ALG])
+    except JWTError:
+        raise HTTPException(401, "Invalid refresh token")
+    if payload.get("typ") != "refresh":
+        raise HTTPException(401, "Wrong token type")
+    user_id = payload.get("sub")
+    old_jti = payload.get("jti")
+    # rotation: revoke old, mint new
+    tok = await db.refresh_tokens.find_one({"jti": old_jti})
+    if not tok or tok.get("revoked"):
+        raise HTTPException(401, "Refresh token revoked or unknown")
+    await db.refresh_tokens.update_one({"jti": old_jti}, {"$set": {"revoked": True, "revoked_at": datetime.now(timezone.utc).isoformat()}})
+    new_jti = str(uuid.uuid4())
+    await db.refresh_tokens.insert_one({"jti": new_jti, "user_id": user_id, "revoked": False, "created_at": datetime.now(timezone.utc).isoformat()})
+    return {
+        "access_token": create_token(user_id),
+        "refresh_token": create_refresh_token(user_id, new_jti),
+        "token_type": "bearer",
+    }
+
+@api.post("/auth/logout")
+async def logout(body: RefreshIn):
+    try:
+        payload = jwt.decode(body.refresh_token, JWT_SECRET, algorithms=[JWT_ALG])
+        jti = payload.get("jti")
+        if jti:
+            await db.refresh_tokens.update_one({"jti": jti}, {"$set": {"revoked": True}})
+    except JWTError:
+        pass
+    return {"ok": True}
+
+@api.post("/auth/delete-account")
+async def delete_account(user=Depends(get_current_user)):
+    """Soft-delete: marks user + revokes all refresh tokens. GDPR/DPDP compliant."""
+    now = datetime.now(timezone.utc).isoformat()
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"deleted_at": now, "email": f"deleted+{user['id']}@replay.deleted"}},
+    )
+    await db.refresh_tokens.update_many({"user_id": user["id"]}, {"$set": {"revoked": True}})
+    return {"deleted": True}
 
 @api.get("/auth/me")
 async def me(user=Depends(get_current_user)):
@@ -761,6 +850,15 @@ async def stripe_webhook(request: Request):
 async def root():
     return {"ok": True, "service": "RePlay API"}
 
+@api.get("/health")
+async def health():
+    try:
+        await db.command("ping")
+        db_ok = True
+    except Exception:
+        db_ok = False
+    return {"status": "ok" if db_ok else "degraded", "db": db_ok, "ts": datetime.now(timezone.utc).isoformat()}
+
 # ---------- Seed ----------
 SPORTS = ["Football", "Cricket", "Basketball", "Volleyball", "Hockey", "Kabaddi",
           "Athletics", "Badminton", "Table Tennis", "Tennis", "Boxing", "Swimming", "Cycling", "Martial Arts"]
@@ -1266,6 +1364,8 @@ async def on_startup():
         await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
         await db.sponsor_applications.create_index([("listing_id", 1), ("user_id", 1)], unique=True)
         await db.payment_transactions.create_index("session_id", unique=True)
+        await db.refresh_tokens.create_index("jti", unique=True)
+        await db.refresh_tokens.create_index("user_id")
         await seed_db()
     except Exception as e:
         logging.exception("Startup failed: %s", e)
@@ -1277,10 +1377,12 @@ async def on_shutdown():
 
 app.include_router(api)
 
+# Tighten CORS in production. Comma-separated in env CORS_ORIGINS or "*" for dev.
+CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )

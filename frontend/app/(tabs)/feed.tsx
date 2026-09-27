@@ -26,6 +26,7 @@ export default function Feed() {
   const [loading, setLoading] = useState(true);
   const [activeIdx, setActiveIdx] = useState(0);
   const [commentsFor, setCommentsFor] = useState<VideoT | null>(null);
+  const [immersive, setImmersive] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -102,6 +103,8 @@ export default function Feed() {
             onSave={() => onSave(item)}
             onComment={() => setCommentsFor(item)}
             onOpenMessages={() => router.push("/messages")}
+            onToggleImmersive={() => setImmersive((v) => !v)}
+            immersive={immersive}
             topInset={insets.top}
             stories={stories}
             isFirst={index === 0}
@@ -125,10 +128,12 @@ export default function Feed() {
 }
 
 function FeedItem({
-  video, height, active, liked, saved, onLike, onSave, onComment, onOpenMessages, topInset, stories, isFirst,
+  video, height, active, liked, saved, onLike, onSave, onComment, onOpenMessages,
+  onToggleImmersive, immersive, topInset, stories, isFirst,
 }: {
   video: VideoT; height: number; active: boolean; liked: boolean; saved: boolean;
   onLike: () => void; onSave: () => void; onComment: () => void; onOpenMessages: () => void;
+  onToggleImmersive: () => void; immersive: boolean;
   topInset: number; stories: StoryGroup[]; isFirst: boolean;
 }) {
   return (
@@ -141,7 +146,7 @@ function FeedItem({
         />
 
         {/* Top header — only on first item so it doesn't pollute */}
-        {isFirst && (
+        {isFirst && !immersive && (
           <View style={[s.topHeader, { paddingTop: topInset + 8 }]}>
             <View style={s.brandRow}>
               <View style={s.logoDot}><Text style={s.logoDotText}>R</Text></View>
@@ -164,7 +169,7 @@ function FeedItem({
         )}
 
         {/* Stories strip on first card */}
-        {isFirst && stories.length > 0 && (
+        {isFirst && !immersive && stories.length > 0 && (
           <View style={[s.storiesWrap, { top: topInset + 78 }]}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false}
               contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
@@ -190,7 +195,18 @@ function FeedItem({
           </View>
         )}
 
+        {/* Fullscreen toggle — always visible */}
+        <TouchableOpacity
+          testID={`feed-fullscreen-${video.id}`}
+          onPress={onToggleImmersive}
+          style={[s.fsBtn, { top: topInset + 12 }]}
+          activeOpacity={0.7}
+        >
+          <Ionicons name={immersive ? "contract-outline" : "expand-outline"} size={14} color="#fff" />
+        </TouchableOpacity>
+
         {/* Right action rail — sports scorecard style, not IG/TikTok */}
+        {!immersive && (
         <View style={s.rail}>
           <ActionTile
             testID={`feed-hype-${video.id}`}
@@ -229,8 +245,10 @@ function FeedItem({
             onPress={() => {}}
           />
         </View>
+        )}
 
         {/* Bottom overlay - author + caption + sport */}
+        {!immersive && (
         <View style={s.bottomOverlay}>
           <View style={s.authorRow}>
             <Image source={{ uri: video.author?.avatar }} style={s.authorAvatar} />
@@ -264,6 +282,7 @@ function FeedItem({
             ))}
           </View>
         </View>
+        )}
       </ImageBackground>
     </View>
   );
@@ -401,24 +420,29 @@ const s = StyleSheet.create({
     backgroundColor: COLORS.primary, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999,
   },
   playBadgeText: { color: "#0A0A0A", fontSize: 11, fontWeight: "900" },
-  rail: { position: "absolute", right: 10, bottom: 160, gap: 10, alignItems: "center" },
-  tileWrap: { alignItems: "center", gap: 3 },
+  rail: { position: "absolute", right: 8, bottom: 130, gap: 6, alignItems: "center" },
+  tileWrap: { alignItems: "center", gap: 2 },
   tile: {
-    width: 56, height: 60, borderRadius: 10, backgroundColor: "rgba(0,0,0,0.55)",
+    width: 42, height: 46, borderRadius: 8, backgroundColor: "rgba(0,0,0,0.55)",
     borderWidth: 1, borderColor: "rgba(255,255,255,0.15)",
-    alignItems: "center", justifyContent: "center", gap: 2,
+    alignItems: "center", justifyContent: "center", gap: 1,
     overflow: "hidden",
   },
-  tileCount: { color: "#fff", fontSize: 11, fontWeight: "900", letterSpacing: 0.3, marginTop: 2 },
-  tileBar: { position: "absolute", bottom: 0, left: 0, right: 0, height: 3 },
-  tileLabel: { color: "rgba(255,255,255,0.7)", fontSize: 8, fontWeight: "900", letterSpacing: 1.2 },
+  tileCount: { color: "#fff", fontSize: 9, fontWeight: "900", letterSpacing: 0.3, marginTop: 1 },
+  tileBar: { position: "absolute", bottom: 0, left: 0, right: 0, height: 2 },
+  tileLabel: { color: "rgba(255,255,255,0.65)", fontSize: 7, fontWeight: "900", letterSpacing: 1 },
+  fsBtn: {
+    position: "absolute", right: 12, width: 28, height: 28, borderRadius: 8,
+    backgroundColor: "rgba(0,0,0,0.6)", borderWidth: 1, borderColor: "rgba(255,255,255,0.2)",
+    alignItems: "center", justifyContent: "center", zIndex: 5,
+  },
   bottomOverlay: { position: "absolute", left: 0, right: 60, bottom: 24, paddingHorizontal: 16, gap: 10 },
   authorRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  authorAvatar: { width: 38, height: 38, borderRadius: 19, borderWidth: 2, borderColor: COLORS.primary },
-  authorName: { color: "#fff", fontWeight: "900", fontSize: 15 },
-  authorMeta: { color: "rgba(255,255,255,0.7)", fontSize: 12, marginTop: 1 },
-  followBtn: { backgroundColor: COLORS.primary, paddingHorizontal: 14, height: 32, borderRadius: 999, alignItems: "center", justifyContent: "center" },
-  followBtnText: { color: "#0A0A0A", fontWeight: "900", fontSize: 12, letterSpacing: 0.5 },
+  authorAvatar: { width: 32, height: 32, borderRadius: 16, borderWidth: 2, borderColor: COLORS.primary },
+  authorName: { color: "#fff", fontWeight: "900", fontSize: 13 },
+  authorMeta: { color: "rgba(255,255,255,0.7)", fontSize: 11, marginTop: 1 },
+  followBtn: { backgroundColor: COLORS.primary, paddingHorizontal: 10, height: 24, borderRadius: 999, alignItems: "center", justifyContent: "center" },
+  followBtnText: { color: "#0A0A0A", fontWeight: "900", fontSize: 10, letterSpacing: 0.4 },
   caption: { color: "#fff", fontSize: 14, lineHeight: 19 },
   tagRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
   sportPill: {

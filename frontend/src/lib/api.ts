@@ -86,8 +86,11 @@ async function request<T>(path: string, opts: RequestInit = {}, auth = false): P
 
 export const api = {
   // Auth
-  signup: (body: any) => request<{ access_token: string; user: UserT }>("/auth/signup", { method: "POST", body: JSON.stringify(body) }),
-  login: (body: any) => request<{ access_token: string; user: UserT }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  signup: (body: any) => request<{ access_token: string; refresh_token?: string; user: UserT }>("/auth/signup", { method: "POST", body: JSON.stringify(body) }),
+  login: (body: any) => request<{ access_token: string; refresh_token?: string; user: UserT }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  refresh: (refresh_token: string) => request<{ access_token: string; refresh_token: string }>("/auth/refresh", { method: "POST", body: JSON.stringify({ refresh_token }) }),
+  logout: (refresh_token: string) => request<{ ok: boolean }>("/auth/logout", { method: "POST", body: JSON.stringify({ refresh_token }) }),
+  deleteAccount: () => request<{ deleted: boolean }>("/auth/delete-account", { method: "POST" }, true),
   me: () => request<UserT>("/auth/me", {}, true),
 
   // Feed / Videos
