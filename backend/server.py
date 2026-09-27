@@ -845,6 +845,90 @@ async def stripe_webhook(request: Request):
             )
     return {"received": True}
 
+# ---------- Routes: Live Streams ----------
+class LiveScheduleIn(BaseModel):
+    title: str
+    sport: str
+    cover: Optional[str] = None
+    scheduled_at: Optional[str] = None
+
+@api.get("/live")
+async def list_live(status: Optional[str] = None):
+    q: dict = {}
+    if status:
+        q["status"] = status
+    streams = await db.live_streams.find(q, {"_id": 0}).sort([("status", -1), ("started_at", -1)]).to_list(100)
+    uids = list({s["host_id"] for s in streams})
+    users = await db.users.find({"id": {"$in": uids}}, {"_id": 0, "password_hash": 0}).to_list(len(uids))
+    umap = {u["id"]: public_user(u) for u in users}
+    for s in streams:
+        s["host"] = umap.get(s["host_id"])
+    return streams
+
+@api.get("/live/{stream_id}")
+async def get_live(stream_id: str):
+    st = await db.live_streams.find_one({"id": stream_id}, {"_id": 0})
+    if not st:
+        raise HTTPException(404, "Stream not found")
+    host = await db.users.find_one({"id": st["host_id"]}, {"_id": 0, "password_hash": 0})
+    st["host"] = public_user(host) if host else None
+    return st
+
+@api.post("/live/schedule")
+async def schedule_live(body: LiveScheduleIn, user=Depends(get_current_user)):
+    assert_clean(body.title, "Title")
+    sid = str(uuid.uuid4())
+    doc = {
+        "id": sid,
+        "host_id": user["id"],
+        "title": body.title.strip(),
+        "sport": body.sport,
+        "cover": body.cover or "https://images.unsplash.com/photo-1517747614396-d21a78b850e8?w=800",
+        "status": "scheduled" if body.scheduled_at else "live",
+        "scheduled_at": body.scheduled_at,
+        "started_at": None if body.scheduled_at else datetime.now(timezone.utc).isoformat(),
+        "ended_at": None,
+        "hls_url": None,  # populated by streaming provider (Mux/100ms/AWS IVS)
+        "viewer_count": 0,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.live_streams.insert_one(dict(doc))
+    return doc
+
+@api.post("/live/{stream_id}/start")
+async def start_live(stream_id: str, user=Depends(get_current_user)):
+    st = await db.live_streams.find_one({"id": stream_id})
+    if not st:
+        raise HTTPException(404, "Stream not found")
+    if st["host_id"] != user["id"]:
+        raise HTTPException(403, "Only host can start")
+    await db.live_streams.update_one(
+        {"id": stream_id},
+        {"$set": {"status": "live", "started_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"started": True}
+
+@api.post("/live/{stream_id}/end")
+async def end_live(stream_id: str, user=Depends(get_current_user)):
+    st = await db.live_streams.find_one({"id": stream_id})
+    if not st:
+        raise HTTPException(404, "Stream not found")
+    if st["host_id"] != user["id"]:
+        raise HTTPException(403, "Only host can end")
+    await db.live_streams.update_one(
+        {"id": stream_id},
+        {"$set": {"status": "ended", "ended_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"ended": True}
+
+@api.post("/live/{stream_id}/join")
+async def join_live(stream_id: str, user=Depends(get_current_user)):
+    st = await db.live_streams.find_one({"id": stream_id})
+    if not st:
+        raise HTTPException(404, "Stream not found")
+    await db.live_streams.update_one({"id": stream_id}, {"$inc": {"viewer_count": 1}})
+    return {"joined": True}
+
 # ---------- Health ----------
 @api.get("/")
 async def root():
@@ -1342,7 +1426,37 @@ async def seed_db():
         })
     await db.sponsor_listings.insert_many(listing_docs)
 
-    print(f"Seed complete: {len(user_docs)} users, {len(videos)} videos, {len(chal_docs)} challenges, {len(t_docs)} tournaments, {len(o_docs)} opportunities, {len(team_docs)} teams, {len(sponsor_docs)} sponsors.")
+    # ---------- Live Streams (seeded demo) ----------
+    live_specs = [
+        (user_docs[1]["id"], "Mumbai U-21 Trials LIVE", "Football",
+         "https://images.unsplash.com/photo-1431324155629-1a6deb1dec8d?w=800",
+         "live", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", 342),
+        (user_docs[2]["id"], "Cricket Net Session — Yorkers Only", "Cricket",
+         "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=800",
+         "live", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", 128),
+        (user_docs[3]["id"], "3-Point Shootout Challenge", "Basketball",
+         "https://images.unsplash.com/photo-1546519638-68e109498ffc?w=800",
+         "scheduled", None, 0),
+    ]
+    live_docs = []
+    for host_id, title, sport, cover, statv, hls, viewers in live_specs:
+        live_docs.append({
+            "id": str(uuid.uuid4()),
+            "host_id": host_id,
+            "title": title,
+            "sport": sport,
+            "cover": cover,
+            "status": statv,
+            "scheduled_at": (datetime.now(timezone.utc) + timedelta(hours=6)).isoformat() if statv == "scheduled" else None,
+            "started_at": datetime.now(timezone.utc).isoformat() if statv == "live" else None,
+            "ended_at": None,
+            "hls_url": hls,
+            "viewer_count": viewers,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    await db.live_streams.insert_many(live_docs)
+
+    print(f"Seed complete: {len(user_docs)} users, {len(videos)} videos, {len(chal_docs)} challenges, {len(t_docs)} tournaments, {len(o_docs)} opportunities, {len(team_docs)} teams, {len(sponsor_docs)} sponsors, {len(live_docs)} live streams.")
 
 
 @app.on_event("startup")
@@ -1366,6 +1480,7 @@ async def on_startup():
         await db.payment_transactions.create_index("session_id", unique=True)
         await db.refresh_tokens.create_index("jti", unique=True)
         await db.refresh_tokens.create_index("user_id")
+        await db.live_streams.create_index([("status", -1), ("started_at", -1)])
         await seed_db()
     except Exception as e:
         logging.exception("Startup failed: %s", e)

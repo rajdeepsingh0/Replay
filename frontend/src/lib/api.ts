@@ -165,6 +165,14 @@ export const api = {
     request<{ status: string; payment_status: string; amount_total: number; currency: string }>(
       `/premium/status/${sessionId}`, {}, true
     ),
+
+  // Live streams
+  liveList: (status?: string) => request<any[]>(`/live${status ? `?status=${status}` : ""}`),
+  liveGet: (id: string) => request<any>(`/live/${id}`),
+  liveSchedule: (body: any) => request<any>("/live/schedule", { method: "POST", body: JSON.stringify(body) }, true),
+  liveStart: (id: string) => request<{ started: boolean }>(`/live/${id}/start`, { method: "POST" }, true),
+  liveEnd: (id: string) => request<{ ended: boolean }>(`/live/${id}/end`, { method: "POST" }, true),
+  liveJoin: (id: string) => request<{ joined: boolean }>(`/live/${id}/join`, { method: "POST" }, true),
 };
 
 export const COLORS = {

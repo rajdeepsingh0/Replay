@@ -121,6 +121,10 @@ export default function Explore() {
               <Ionicons name="diamond" size={22} color={COLORS.warning} />
               <Text style={s.hubText}>Premium</Text>
             </TouchableOpacity>
+            <TouchableOpacity testID="hub-live" style={[s.hub, { backgroundColor: "rgba(255,0,85,0.08)", borderColor: "rgba(255,0,85,0.5)" }]} activeOpacity={0.85} onPress={() => router.push("/live")}>
+              <Ionicons name="radio" size={22} color={COLORS.accent} />
+              <Text style={s.hubText}>Live</Text>
+            </TouchableOpacity>
           </ScrollView>
         </View>
 
